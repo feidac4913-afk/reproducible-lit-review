@@ -1,6 +1,6 @@
 # Reproducible Literature Review — Claude Code Skill
 
-[![Version](https://img.shields.io/badge/version-2.0.0-blue)](SKILL.md)
+[![Version](https://img.shields.io/badge/version-2.1.0-blue)](SKILL.md)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 A Claude Code skill for **hallucination-free, independently verifiable literature reviews**. Every paper has a traceable identifier (PMID/DOI/arXiv ID). Every search query is recorded so the user can re-run it and get the same results.

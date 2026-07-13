@@ -5,10 +5,11 @@ description: >-
   Decompose → parallel dual-source search → PMID/DOI traceability →
   structured Excel with embedded search strategies so the user can
   independently re-run every query and verify every paper.
+  Uses NCBI E-utilities API for PubMed (exact hit counts, NEVER estimates).
   Use on: 文献检索 / 文献调研 / literature review / "帮我查文献" /
   "像上次那样检索" / any multi-topic academic search where the
   user needs to verify results.
-version: 2.0.0
+version: 2.1.0
 author: OP-Research project
 ---
 
@@ -28,8 +29,17 @@ then adds hard constraints that prevent hallucination and omission.
 
 > After you run this workflow, the user can open PubMed / CNKI / the
 > relevant database, paste the exact query you recorded, and see the
-> same papers you cited. No paper enters the output without a
-> traceable identifier.
+> **exact same hit count and paper list** you reported. No paper enters
+> the output without a traceable identifier. Every PubMed hit count is
+> an exact integer from the NCBI E-utilities API — never an estimate.
+
+## Prerequisites
+
+- **NCBI API key** (required for PubMed searches). Free registration at
+  https://www.ncbi.nlm.nih.gov/account/ → API Key Management.
+  Without a key: 3 requests/sec. With a key: 10 requests/sec.
+- **Python 3** with stdlib only (urllib + xml.etree) for NCBI API calls.
+  No pip dependencies required for PubMed exact search.
 
 ## When to trigger
 
@@ -71,15 +81,46 @@ For each sub-topic, determine:
   local clinical studies, etc.)
 - **Domain type** → which T1 source to use (see Source Routing below)
 
-### Step 3: Construct reproducible queries
+### Step 3: Construct and execute reproducible queries
 
 For every sub-topic, prepare at minimum one English query. Add a
 non-English query when the domain warrants it.
 
-**PubMed (biomedical)**
+**PubMed (biomedical) — NCBI E-utilities API ONLY**
+
+PubMed queries MUST be executed via the NCBI E-utilities API, NOT
+via WebSearch / Google / general web scraping. This guarantees:
+- Exact hit count (integer from `<Count>` in XML response)
+- Exact PMID list (from `<Id>` elements)
+- The user can re-run the same API call and get the same results.
+
+Query format: standard PubMed syntax with `[tiab]` field qualifiers.
 ```
-"[MeSH term]" OR "[keyword]"[tiab] AND "[core concept]"[tiab]
+(("keyword1"[tiab] OR "keyword2"[tiab]) AND "concept"[tiab])
 ```
+
+API call pattern (Python stdlib, no extra deps):
+```python
+import urllib.request, urllib.parse, xml.etree.ElementTree as ET
+API_KEY = "user_key_here"
+query = '((Astragalus[tiab]) AND polysaccharide[tiab] AND absorption[tiab])'
+params = urllib.parse.urlencode({"db":"pubmed","term":query,"retmax":"30","api_key":API_KEY})
+url = f"https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi?{params}"
+data = urllib.request.urlopen(url, timeout=30).read().decode("utf-8")
+root = ET.fromstring(data)
+count = int(root.findtext(".//Count","0"))  # EXACT integer
+pmids = [e.text for e in root.findall(".//Id")]
+
+# Fetch details:
+params2 = urllib.parse.urlencode({"db":"pubmed","id":",".join(pmids),"retmode":"xml","api_key":API_KEY})
+url2 = f"https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?{params2}"
+xml_data = urllib.request.urlopen(url2, timeout=60).read().decode("utf-8")
+```
+
+Record BOTH the human-readable PubMed query string AND the exact
+URL-encoded API call in the Excel output.
+
+Rate limit: 0.35s between calls with API key (~3/sec safe margin).
 
 **CrossRef (cross-disciplinary)**
 ```
@@ -95,14 +136,19 @@ non-English query when the domain warrants it.
 ```
 SU = '关键词1' * '关键词2'
 ```
+CNKI may require manual CAPTCHA. If browser automation is blocked,
+record the exact CNKI professional search query and ask the user to
+run it manually, reporting back the exact hit count.
 
 **Broad fallback (when precise query yields <5 hits)**
 ```
 "[keyword1]" [keyword2]  (drop field qualifiers, use simpler terms)
 ```
+If even the broadened query returns <5 hits, report it honestly as a
+research gap — do NOT pad with unrelated papers.
 
-Record every query string verbatim before executing it. It will go
-into the Excel output.
+Record every query string verbatim AND every exact hit count before
+proceeding. Both go into the Excel output.
 
 ### Step 4: Execute ALL searches in parallel
 
@@ -112,8 +158,9 @@ unconsciously narrow scope).
 
 - **All sub-topics fire simultaneously**
 - **English + non-English searches for the same topic fire together**
-- Use `search_papers` (MCP T1) if available; `WebSearch` (T2) otherwise;
-  `academic_search.py` (OpenAlex T3) if both fail
+- **PubMed**: Use NCBI E-utilities API (`esearch` → `efetch`), NEVER WebSearch
+- **CNKI**: Use dedicated CNKI skill or record exact query for manual run
+- **CrossRef/arXiv/Semantic Scholar**: Use respective APIs
 - Report per-source failures honestly and continue with remaining tools
 
 ### Step 5: Extract traceable identifiers
@@ -137,7 +184,7 @@ Three deliverables, all in one Excel file:
 
 **Sheet A: Overview**
 Comparison table across all sub-topics. Columns:
-`Sub-topic | Key Name | Research Maturity | Volume Estimate | Core Directions | Notable Gaps`
+`Sub-topic | Key Name | Research Maturity | Exact Hit Count (PubMed API) | Core Directions | Notable Gaps`
 
 **Sheet B: Per-topic detail** (one sheet per sub-topic)
 Two sections per sheet:
@@ -185,10 +232,19 @@ Report to user:
 ### Reproducibility
 - **NEVER** use a query you did not record
 - **NEVER** omit the search date
-- **ALWAYS** include the exact query string + database name for every
-  search you ran
+- **NEVER** use WebSearch / Google / general web engines for PubMed
+  queries — use NCBI E-utilities API ONLY. WebSearch returns fuzzy,
+  non-reproducible results that cannot be verified by the user.
+- **NEVER** report approximate hit counts ("~80篇", "约50篇", "~30篇").
+  Every PubMed hit count MUST be an exact integer from the API
+  `<Count>` element. If the count is uncertain, say so explicitly
+  and explain why.
+- **ALWAYS** include the exact query string + database name + **exact
+  hit count** for every search you ran
 - **ALWAYS** write the reproduction steps so that someone who was not
   in the room can follow them
+- **ALWAYS** record both the human-readable query AND the URL-encoded
+  API call for PubMed searches
 
 ---
 
@@ -213,16 +269,30 @@ Latin American public health → LILACS.
 ## Fallback chain
 
 ```
-search_papers (MCP T1)
-  → available: use it, get structured results with DOIs
-  → unavailable: WebSearch (T2)
-      → returns results: manually extract PMIDs/DOIs, organize
-      → returns nothing or garbage: academic_search.py / OpenAlex (T3)
-          → still nothing: tell user. Suggest:
-              1. Broader/different keywords
-              2. Alternative databases
-              3. Expert librarian consultation
+PubMed: NCBI E-utilities API (T1 — REQUIRED, no fallback permitted)
+  → API call succeeds: get exact <Count> + <Id> list + efetch details
+  → API call fails (network/rate-limit): retry once with backoff
+      → still fails: report to user, explain the error, suggest:
+          1. Check network / VPN / proxy settings
+          2. Verify API key validity
+          3. Try manual search at pubmed.ncbi.nlm.nih.gov with the
+             recorded query string (URL-decoded from the API call)
+
+CNKI: dedicated cnki-search skill (T1)
+  → CAPTCHA blocks automation: record exact CNKI professional search
+    query, ask user to run manually and report hit count
+  → still blocked: use WebSearch CNKI as rough supplement, clearly
+    labeled as "unverified count — user must verify"
+
+CrossRef / arXiv / Semantic Scholar: respective APIs (T1)
+  → API unavailable: academic_search.py / OpenAlex (T2)
+      → still nothing: tell user and suggest alternatives
 ```
+
+**CRITICAL**: WebSearch / general web engines are NOT acceptable
+substitutes for PubMed searches. They return non-reproducible,
+non-verifiable results. The user cannot paste a WebSearch query into
+PubMed and see the same papers.
 
 Report each tool failure at the source level — never silently skip a
 source.
@@ -235,12 +305,13 @@ source.
 - [ ] Research question decomposed into N sub-topics?
 - [ ] Each sub-topic has: English keywords + domain type?
 - [ ] Non-English DB needed? (If yes, keywords ready?)
-- [ ] Queries constructed and recorded?
+- [ ] NCBI API key configured? (REQUIRED for PubMed)
+- [ ] Queries constructed and recorded (BOTH human-readable + URL-encoded)?
 - [ ] All searches can be launched in parallel?
 - [ ] Output directory exists?
 
-If all checked → launch Step 4 (parallel search). Do not proceed
-serially.
+If all checked → launch Step 4 (parallel search via NCBI API + CNKI).
+Do NOT proceed serially. Do NOT use WebSearch for PubMed.
 
 ---
 
@@ -248,4 +319,13 @@ serially.
 
 - Skill file: `D:\OP-Research\.claude\skills\reproducible-lit-review\SKILL.md`
 - Excel template: `D:\OP-Research\.claude\skills\reproducible-lit-review\assets\generate_excel_template.py`
-- Example output: `D:\literature-review-toolkit\output\ML_多糖促吸收\六味地黄汤专项\六味地黄汤六味药材多糖文献调研.xlsx`
+- PubMed exact search script: `D:\OP-Research\.claude\skills\reproducible-lit-review\assets\pubmed_exact_search.py` (stdlib only)
+- Example output (v2 precise): `D:\literature-review-toolkit\output\植物多糖促吸收调研\植物多糖促吸收_文献调研_2026-07-13.xlsx`
+- Legacy example: `D:\literature-review-toolkit\output\ML_多糖促吸收\六味地黄汤专项\六味地黄汤六味药材多糖文献调研.xlsx`
+
+## Changelog
+
+- **v2.1.0** (2026-07-13): PubMed searches MUST use NCBI E-utilities API.
+  WebSearch banned for PubMed. Exact hit counts required (no ~estimates).
+  Added NCBI API key prerequisite. Updated fallback chain.
+- **v2.0.0**: Initial structured release with 7-step SOP.
